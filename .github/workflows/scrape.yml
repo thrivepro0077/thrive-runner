@@ -1,0 +1,36 @@
+name: Run search job
+
+on:
+  repository_dispatch:
+    types: [scrape-job]
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm start
+        env:
+          JOB_ID: ${{ github.event.client_payload.jobId }}
+          QUERY: ${{ github.event.client_payload.query }}
+          LOCATION: ${{ github.event.client_payload.location }}
+          MAX_RESULTS: ${{ github.event.client_payload.maxResults }}
+          HEADLESS: "true"
+          INGEST_URL: ${{ secrets.INGEST_URL }}
+          INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: output-${{ github.event.client_payload.jobId }}
+          path: output/
+          retention-days: 7
