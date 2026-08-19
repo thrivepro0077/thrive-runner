@@ -62,6 +62,9 @@ async function main() {
     headers: {
       "content-type": "application/json",
       authorization: `Bearer ${ingestToken}`,
+      // Bypasses ngrok's free-tier browser-warning interstitial during local dev/testing
+      // (a real deploy behind a real domain won't have this page at all).
+      "ngrok-skip-browser-warning": "true",
     },
     body: JSON.stringify({ jobId, places: results }),
   });
