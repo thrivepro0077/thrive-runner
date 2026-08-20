@@ -11,11 +11,37 @@ function requireEnv(name: string): string {
   return value;
 }
 
+async function deliver(
+  ingestUrl: string,
+  ingestToken: string,
+  jobId: string,
+  places: ScrapedPlace[],
+  done: boolean,
+): Promise<void> {
+  const res = await fetch(ingestUrl, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${ingestToken}`,
+      // Bypasses ngrok's free-tier browser-warning interstitial during local dev/testing
+      // (a real deploy behind a real domain won't have this page at all).
+      "ngrok-skip-browser-warning": "true",
+    },
+    body: JSON.stringify({ jobId, places, done }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Delivery POST failed: ${res.status} ${await res.text()}`);
+  }
+}
+
 async function main() {
   const jobId = requireEnv("JOB_ID");
   const query = requireEnv("QUERY");
   const location = requireEnv("LOCATION");
   const maxResults = parseInt(process.env.MAX_RESULTS ?? "60", 10);
+  const ingestUrl = process.env.INGEST_URL;
+  const ingestToken = process.env.INGEST_TOKEN;
 
   const session = new BrowserSession();
   const results: ScrapedPlace[] = [];
@@ -33,11 +59,27 @@ async function main() {
 
     for (const ref of refs) {
       const page = await session.newPage();
+      let place: ScrapedPlace | null = null;
       try {
-        const place = await scrapePlace(page, ref);
-        if (place) results.push(place);
+        place = await scrapePlace(page, ref);
       } finally {
         await page.close();
+      }
+      if (place) {
+        results.push(place);
+        // Deliver this one place immediately, not at the end of the whole job --
+        // the dashboard polls every 3s while the job's running, so this is what
+        // makes results actually stream in instead of appearing all at once
+        // after an 8-15min silent wait. Best-effort: one flaky delivery shouldn't
+        // abort a scrape that's otherwise working; the place stays in `results`
+        // for the output artifact and the final delivery either way.
+        if (ingestUrl && ingestToken) {
+          try {
+            await deliver(ingestUrl, ingestToken, jobId, [place], false);
+          } catch (err) {
+            console.error(`Incremental delivery failed for "${place.name}":`, err);
+          }
+        }
       }
       await randomDelay();
     }
@@ -50,28 +92,14 @@ async function main() {
   await writeFile(outPath, JSON.stringify({ jobId, places: results }, null, 2));
   console.log(`Found ${results.length} results -> ${outPath}`);
 
-  const ingestUrl = process.env.INGEST_URL;
-  const ingestToken = process.env.INGEST_TOKEN;
   if (!ingestUrl || !ingestToken) {
     console.log("INGEST_URL/INGEST_TOKEN not set — skipping delivery, results only in output/ artifact");
     return;
   }
 
-  const res = await fetch(ingestUrl, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${ingestToken}`,
-      // Bypasses ngrok's free-tier browser-warning interstitial during local dev/testing
-      // (a real deploy behind a real domain won't have this page at all).
-      "ngrok-skip-browser-warning": "true",
-    },
-    body: JSON.stringify({ jobId, places: results }),
-  });
-
-  if (!res.ok) {
-    throw new Error(`Delivery POST failed: ${res.status} ${await res.text()}`);
-  }
+  // Final call carries no new places -- every one was already delivered
+  // incrementally above -- it exists purely to flip the job to "done".
+  await deliver(ingestUrl, ingestToken, jobId, [], true);
   console.log("Delivered results to ingestion endpoint");
 }
 
