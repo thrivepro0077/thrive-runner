@@ -57,6 +57,7 @@ async function main() {
   // chance thrive-scrapper gets to learn which Actions run owns this job.
   // Best-effort like every other delivery call: a failure here shouldn't abort
   // a scrape that's otherwise about to work.
+  console.log(`RUNNER_RUN_ID=${RUNNER_RUN_ID ?? "(unset)"}`);
   if (ingestUrl && ingestToken) {
     try {
       await deliver(ingestUrl, ingestToken, jobId, [], false, RUNNER_RUN_ID);
