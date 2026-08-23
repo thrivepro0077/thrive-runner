@@ -17,6 +17,7 @@ async function deliver(
   jobId: string,
   places: ScrapedPlace[],
   done: boolean,
+  runId?: string,
 ): Promise<void> {
   const res = await fetch(ingestUrl, {
     method: "POST",
@@ -27,13 +28,21 @@ async function deliver(
       // (a real deploy behind a real domain won't have this page at all).
       "ngrok-skip-browser-warning": "true",
     },
-    body: JSON.stringify({ jobId, places, done }),
+    body: JSON.stringify({ jobId, places, done, ...(runId ? { runId } : {}) }),
   });
 
   if (!res.ok) {
     throw new Error(`Delivery POST failed: ${res.status} ${await res.text()}`);
   }
 }
+
+// GitHub sets this on every Actions job step automatically -- no extra plumbing
+// needed on the dispatch side. Reported once, up front, so thrive-scrapper can
+// correlate this jobId to the Actions run that's actually processing it and
+// detect a stuck job later (crash/timeout/delivery failure with no other
+// signal) instead of it sitting on "running" forever with no explanation --
+// see thrive-scrapper's src/lib/reconcileJob.ts.
+const RUNNER_RUN_ID = process.env.GITHUB_RUN_ID;
 
 async function main() {
   const jobId = requireEnv("JOB_ID");
@@ -42,6 +51,19 @@ async function main() {
   const maxResults = parseInt(process.env.MAX_RESULTS ?? "60", 10);
   const ingestUrl = process.env.INGEST_URL;
   const ingestToken = process.env.INGEST_TOKEN;
+
+  // Sent before anything else, even discovery -- if the run crashes/hangs
+  // during discoverPlaces (before any place is ever found), this is the only
+  // chance thrive-scrapper gets to learn which Actions run owns this job.
+  // Best-effort like every other delivery call: a failure here shouldn't abort
+  // a scrape that's otherwise about to work.
+  if (ingestUrl && ingestToken) {
+    try {
+      await deliver(ingestUrl, ingestToken, jobId, [], false, RUNNER_RUN_ID);
+    } catch (err) {
+      console.error("Initial run-started ping failed:", err);
+    }
+  }
 
   const session = new BrowserSession();
   const results: ScrapedPlace[] = [];
